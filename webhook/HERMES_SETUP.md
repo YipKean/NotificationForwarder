@@ -77,6 +77,26 @@ bearer token or phone authentication headers. Console status and stored errors
 contain only receipt IDs and fixed error codes; `process:results` deliberately
 shows model-produced content and is intended for local inspection.
 
+## Rules before the model
+
+Before calling Hermes, the worker applies `parser.js` with the wording in
+`notification-rules.js` (TNG eWallet, Ryt Bank and MAE, grouped by bank):
+
+- A known transaction format is saved immediately as `kind: transaction` with
+  `amount`, `currency: MYR`, `direction` and `merchant`, plus a `details` object
+  when the text gives an account, destination account, reference or time. The
+  `model` column records the rule, for example `rule:tng.paid`.
+- A known notice with nothing to record, or text with no money amount at all,
+  is saved as `kind: non_transaction` (`rule:ryt.daily_interest`, `rule:no_amount`).
+- Anything else, including a bare amount such as `12.50` without a currency or a
+  rule match that does not fit the result format, goes to Hermes as before.
+
+Rule results are decided locally, so that notification text is not sent to the
+model provider. `process:once` and `process:watch` log `by: rules` or
+`by: model`. To support a new format, add a rule to `notification-rules.js`
+under its bank, built from a real notification with personal details replaced;
+mistakes in that file stop the worker at startup with the rule's name.
+
 ## Recovery and limits
 
 - Each receipt has durable processing state and a claim lease. Completed receipts

@@ -5,6 +5,7 @@ const { spawn } = require("node:child_process");
 const { DatabaseSync } = require("node:sqlite");
 const { loadConfig } = require("./server");
 const { resolveDatabasePath } = require("./storage");
+const { parseNotification } = require("./parser");
 
 const PROFILE = "finance-notifications";
 const PARSER_VERSION = "finance-notification-v1";
@@ -164,14 +165,41 @@ async function inferNotification(executable, prompt, runner = runCommand) {
 		"chat", "--ignore-rules", "--query-file", "-", "--quiet", "--max-turns", "1"], prompt));
 }
 
+/**
+ * Applies notification-rules.js before the model. Returns { result, model } for a
+ * known format, or null so the model classifies it as before. Rule results never
+ * leave this machine. A transaction result may carry an extra `details` object
+ * (account, toAccount, reference, occurredAt); `model` records the rule as "rule:<id>".
+ */
+function ruleResult(payloadJson) {
+	let payload;
+	try { payload = JSON.parse(payloadJson); } catch { return null; }
+	if (!payload || typeof payload !== "object") return null;
+	const text = value => (typeof value === "string" ? value : "");
+	const parsed = parseNotification({ title: text(payload.title), text: text(payload.text), bigText: text(payload.bigText) || null });
+	if (!parsed) return null;
+	const model = `rule:${parsed.rule}`;
+	if (parsed.ignore) {
+		return { model, result: { kind: "non_transaction", amount: null, currency: null, direction: null, merchant: null, summary: `Ignored by rule ${parsed.rule}.` } };
+	}
+	const amount = `${Math.floor(parsed.amountSen / 100)}.${String(parsed.amountSen % 100).padStart(2, "0")}`;
+	const result = { kind: "transaction", amount, currency: parsed.currency, direction: parsed.direction, merchant: parsed.counterparty,
+		summary: `${parsed.kind} ${parsed.direction} ${parsed.currency} ${amount} (rule ${parsed.rule})` };
+	try { validateResult(result); } catch { return null; } // e.g. an over-long merchant: let the model decide
+	const details = {};
+	for (const key of ["account", "toAccount", "reference", "occurredAt"]) if (parsed[key] !== undefined) details[key] = parsed[key];
+	return { model, result: Object.keys(details).length ? { ...result, details } : result };
+}
+
 async function processNext(store, infer) {
 	const row = store.claim();
 	if (!row) return { state: "idle" };
 	try {
-		const { result, model } = await infer(makePrompt(row.payload_json));
-		validateResult(result);
+		const ruled = ruleResult(row.payload_json);
+		const { result, model } = ruled || await infer(makePrompt(row.payload_json));
+		if (!ruled) validateResult(result);
 		const saved = store.finish(row, result, model || null);
-		return { receiptId: row.receipt_id, state: saved ? "completed" : "lease_lost" };
+		return { receiptId: row.receipt_id, state: saved ? "completed" : "lease_lost", by: ruled ? "rules" : "model" };
 	} catch (error) {
 		const known = ["hermes_timeout", "hermes_output_limit", "hermes_launch_failed", "hermes_failed", "unexpected_tool_use", "invalid_result"];
 		const code = known.includes(error.message) ? error.message : "invalid_result";
@@ -221,4 +249,4 @@ if (require.main === module) main().catch(error => {
 	process.exitCode = 1;
 });
 
-module.exports = { openProcessingStore, makePrompt, validateResult, runCommand, parseOutput, inferNotification, processNext, LEASE_MS };
+module.exports = { openProcessingStore, makePrompt, validateResult, runCommand, parseOutput, inferNotification, processNext, ruleResult, LEASE_MS };

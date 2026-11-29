@@ -6,7 +6,7 @@ Updated 2026-09-28. This repository owns Android transport and the notification 
 
 The Android application filters allowlisted notifications before persistence, stores accepted captures with UUID-v4 event IDs and optional expanded text in its encrypted Room database, and delivers them through the configured HTTPS client. The receiver owns durable transport deduplication; Hermes owns later classification and future financial transaction reconciliation.
 
-The `webhook/` directory is a separate Node.js synthetic receiver and Hermes bridge. `server.js` owns configuration, HTTP authentication, strict schema-v2 validation, sensitive-content rejection and the HTTP lifecycle. `storage.js` owns the local SQLite connection, transactional schema migration, atomic insert-or-resolve operations and read projections. `readRoutes.js` exposes separately authenticated, read-only receipt APIs. `hermes-worker.js` claims saved receipts, invokes the dedicated Hermes profile, validates draft classifications and records processing state. Application-level receiver database encryption and a financial transaction ledger remain unimplemented.
+The `webhook/` directory is a separate Node.js synthetic receiver and Hermes bridge. `server.js` owns configuration, HTTP authentication, strict schema-v2 validation, sensitive-content rejection and the HTTP lifecycle. `storage.js` owns the local SQLite connection, transactional schema migration, atomic insert-or-resolve operations and read projections. `readRoutes.js` exposes separately authenticated, read-only receipt APIs. `hermes-worker.js` claims saved receipts, first applies the deterministic rules in `notification-rules.js` through `parser.js`, invokes the dedicated Hermes profile only when no rule decides, validates draft classifications and records processing state. Application-level receiver database encryption and a financial transaction ledger remain unimplemented.
 
 ## Data flow
 
@@ -18,7 +18,8 @@ Android notification listener
     -> webhook/storage.js SQLite commit
     -> success response with receipt ID
     -> webhook/hermes-worker.js lease and bounded retry
-    -> finance-notifications Hermes profile
+    -> webhook/parser.js rules (known formats; no model call)
+    -> otherwise finance-notifications Hermes profile
     -> validated draft classification in hermes_processing
 ```
 

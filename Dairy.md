@@ -250,3 +250,25 @@ Restored network state and opened the updated app. No live receiver changes,
 notification sends, uninstall, data clear, commit or push. The user requested
 no further agent tests; they will perform live outage/recovery acceptance.
 Graph refresh remains due before a future commit.
+
+## 2026-11-29 — Rule-based parsing before Hermes inference
+
+Local master had been 7 commits behind origin; work done on that stale base (a
+duplicate durable-storage commit and a separate `wallet-ledger` split) was set
+aside. The duplicate commit is kept on local branch `backup/step1-durable-storage`;
+master was reset to origin/master (9c48bee) and this work branched from it.
+
+Added `webhook/parser.js` and `webhook/notification-rules.js`, built from redacted
+user-supplied notification text: TNG eWallet (paid, transfer out, transfer in,
+RFID toll), Ryt Bank (transfer settled with date and account, card payment, daily
+interest notice) and MAE (transfer out with destination and reference, funds
+received). Amounts become integer sen; dates with an explicit GMT offset become
+epoch milliseconds, and impossible dates stay null. `hermes-worker.js` applies the
+rules first: matches complete without a model call (`model: rule:<id>`, optional
+`details`), no-amount text completes as non_transaction, and everything else goes
+to Hermes unchanged. A bare two-decimal amount without currency counts as an
+amount so it still reaches the model rather than being ignored.
+
+Validation: `npm test` in `webhook/` passed 73 tests (43 existing, 24 parser, 6
+worker rule-path). Not run against live Hermes or real phone traffic. Package IDs
+for Ryt Bank and MAE remain unverified. No commit or push.

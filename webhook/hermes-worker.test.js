@@ -8,11 +8,14 @@ const { openProcessingStore, validateResult, parseOutput, inferNotification, pro
 
 const result = { kind: "non_transaction", amount: null, currency: null, direction: null, merchant: null, summary: "Synthetic test notification." };
 
-function fixture(t) {
+// Has an amount but matches no rule in notification-rules.js, so it reaches the model.
+const unmatched = { title: "Test", text: 'Untrusted $(echo secret) `stuff` " quotes RM5' };
+
+function fixture(t, payload = unmatched) {
 	const directory = fs.mkdtempSync(path.join(os.tmpdir(), "hermes-worker-"));
 	const databasePath = path.join(directory, "events.sqlite");
 	const receiver = openNotificationStore(databasePath);
-	receiver.insert("receipt-1", "2026-09-18T00:00:00Z", JSON.stringify({ title: "Test", text: 'Untrusted $(echo secret) `stuff` " quotes' }));
+	receiver.insert("receipt-1", "2026-09-18T00:00:00Z", JSON.stringify(payload));
 	receiver.close();
 	const store = openProcessingStore(databasePath);
 	t.after(() => { store.close(); fs.rmSync(directory, { recursive: true, force: true }); });
@@ -112,4 +115,62 @@ test("subprocess transports quotes, Unicode and shell syntax as literal stdin", 
 
 test("a hung process is terminated within its timeout", async () => {
 	await assert.rejects(runCommand(process.execPath, ["-e", "setInterval(() => {}, 1000)"], "", 300), /hermes_timeout/);
+});
+
+const noModel = async () => { throw new Error("the model must not be called"); };
+
+test("a known transaction format is completed by rules without calling the model", async t => {
+	const { store } = fixture(t, { title: "TNG eWallet", text: "You have paid RM18.90 to ABC Kopitiam", bigText: null });
+	assert.deepEqual(await processNext(store, noModel), { receiptId: "receipt-1", state: "completed", by: "rules" });
+	const [saved] = store.results();
+	assert.equal(saved.model, "rule:tng.paid");
+	assert.deepEqual(JSON.parse(saved.result_json), {
+		kind: "transaction", amount: "18.90", currency: "MYR", direction: "debit", merchant: "ABC Kopitiam",
+		summary: "payment debit MYR 18.90 (rule tng.paid)"
+	});
+});
+
+test("rule results keep account, reference and time as details", async t => {
+	const { store } = fixture(t, {
+		title: "Nice! Transfer settled!",
+		text: "You've sent RM0.01 to RECIPIENT NAME on 29/11/2026, 3:30 AM (GMT+8) using your Main Account."
+	});
+	assert.equal((await processNext(store, noModel)).by, "rules");
+	const saved = JSON.parse(store.results()[0].result_json);
+	assert.equal(saved.kind, "transaction");
+	assert.equal(saved.amount, "0.01");
+	assert.deepEqual(saved.details, { account: "Main Account", occurredAt: Date.parse("2026-11-29T03:30:00+08:00") });
+	const { details, ...base } = saved;
+	assert.deepEqual(validateResult(base), base);
+});
+
+test("a credit with no named sender is still a valid transaction", async t => {
+	const { store } = fixture(t, { title: "Maybank2u: Funds Received", text: "You’ve just received RM 1.00 in your account ending ***2222. REF: TESTREF1" });
+	await processNext(store, noModel);
+	const saved = JSON.parse(store.results()[0].result_json);
+	assert.equal(saved.direction, "credit");
+	assert.equal(saved.merchant, null);
+	assert.deepEqual(saved.details, { account: "account ending ***2222", reference: "TESTREF1" });
+});
+
+test("notifications with no amount are recorded as non-transactions by rules", async t => {
+	const { store } = fixture(t, { title: "Tap, Track, Win rewards are back!", text: "The more you transact, the more you can earn." });
+	assert.equal((await processNext(store, noModel)).by, "rules");
+	assert.equal(store.results()[0].model, "rule:no_amount");
+	assert.equal(JSON.parse(store.results()[0].result_json).kind, "non_transaction");
+});
+
+test("a rule match that does not fit the result format falls back to the model", async t => {
+	const { store } = fixture(t, { title: "", text: `You have paid RM1.00 to ${"M".repeat(300)}` });
+	let calls = 0;
+	const outcome = await processNext(store, async () => { calls++; return { result, model: "luna" }; });
+	assert.equal(outcome.by, "model");
+	assert.equal(calls, 1);
+});
+
+test("a malformed stored payload falls back to the model", async t => {
+	const { store } = fixture(t, "not an object");
+	let calls = 0;
+	await processNext(store, async () => { calls++; return { result, model: "luna" }; });
+	assert.equal(calls, 1);
 });
